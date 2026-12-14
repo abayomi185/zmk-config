@@ -32,6 +32,7 @@ P = dict(
     corner_r=5.0,       # plan-view rounding
     rim_h=4.8,          # above deck; zero restores the original edge
     rim_w=3.0, rim_outer_r=0.9, rim_inner_r=0.4,
+    rim_thumb_gap=10.0,  # no rim within this of the thumb keycaps, so thumbs come in from the edge
     top_r=2.0,          # deck edge round-over
     tuck_in=2.0,        # soft under-curve: how far the skin pulls in at the bottom
     tuck_r=5.0,         # its upper radius; below that a 45 deg chamfer (prints upright)
@@ -344,11 +345,16 @@ def build(side="left"):
 
     # A single open well keeps the stagger and thumb fan free of dividers.
     rim = Z_DECK + P["rim_h"]
-    edge = P["rim_outer_r"] if P["rim_h"] else P["top_r"]
-    shell = loft(skin, tuck(16)[:-1] + round_over(rim - edge, rim, edge, 12))
+    shell = loft(skin, tuck(16)[:-1] + round_over(Z_DECK - P["top_r"], Z_DECK, P["top_r"], 12))
     if P["rim_h"]:
-        w, lip = P["rim_w"], P["rim_inner_r"]
+        w, lip, edge = P["rim_w"], P["rim_inner_r"], P["rim_outer_r"]
         assert w - edge - lip >= P["wall"] and w < P["corner_r"]
+        thumbs = off(unary_union([cap_rect(*k) for k in keys() if k[1] < -125]).convex_hull, P["rim_thumb_gap"])
+        x0, x1 = P["hump_x"]; y1 = P["hump_y"][1]
+        thumbs = thumbs.union(box(x0, -y1 - 40, x1 + 30, -y1))  # and none below the hump
+        band = round2d(skin.difference(off(skin, -w - 1.0)).difference(thumbs), 1.5)
+        for b in getattr(band, "geoms", [band]):
+            shell += loft(b, [(Z_DECK - P["top_r"] - 0.5, 0.0)] + round_over(rim - edge, rim, edge, 12))
         assert max(edge, lip) < P["rim_h"] and rim < 9.4
         # Flare the well at the lip. Both radii remove material as Z rises.
         profile = [(Z_DECK, w)] + [
