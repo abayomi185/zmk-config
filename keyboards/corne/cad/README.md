@@ -17,7 +17,7 @@ Heights (without feet, which add 2.2 mm): 14.6 mm at the keys, 23.5 mm at the le
 ## Build
 
 ```sh
-nix shell nixpkgs#uv -c uv run --python 3.12 --with manifold3d --with shapely --with numpy case.py   # -> models/*.stl
+nix shell nixpkgs#uv -c uv run --python 3.12 --with manifold3d==3.3.2 --with shapely --with numpy case.py   # -> models/*.stl
 /Applications/Blender.app/Contents/MacOS/Blender -b -P render.py                                       # -> renders/*.jpg
 ```
 
@@ -28,3 +28,5 @@ Dimensions live in `P` at the top of `case.py`; the build asserts that the PCB w
 PETG, 0.2 mm layers. Print the floor flat. Print the shell upright (open side down) with tree supports under the deck and hump roof; the bottom edge is a 45° chamfer so it needs none there. Use a 0.2–0.25 mm support top gap, since PETG fuses to tight supports.
 
 Estimated, check before printing: nice!nano height on the stock headers (2.5 mm spacer; the USB-C opening is centred on it), OLED stack height, TrackPoint stack and cap (`tp_gap`, `tp_adapter_t`, `tp_cap`, `tp_at`), reset switch height, keycap skirt depth (the deck top is 1.5 mm below the switch housing top).
+
+Set `P["rim_h"]` to zero to remove the fence. The default rim stands 4.8 mm above the deck (19.4 mm from the bottom), with a 1.7 mm flat crown. The shared well is open at the top and needs no extra supports.

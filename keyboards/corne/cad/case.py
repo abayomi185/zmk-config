@@ -11,7 +11,7 @@ footprint positions from foostan/crkbd@v3-final corne-chocolate.kicad_pcb.
 Footprint angles are KiCad's (counter-clockwise on screen), so they carry over as-is.
 
 Mesh CSG (manifold3d) with lofted skins; outputs STL.
-Build:  uv run --python 3.12 --with manifold3d --with shapely --with numpy case.py
+Build:  uv run --python 3.12 --with manifold3d==3.3.2 --with shapely --with numpy case.py
 """
 import json
 import math
@@ -30,6 +30,8 @@ P = dict(
     clr=0.5,            # PCB edge -> inner wall
     wall=1.6,           # thinnest wall, at the bottom edge; thicker above by tuck_in
     corner_r=5.0,       # plan-view rounding
+    rim_h=4.8,          # above deck; zero restores the original edge
+    rim_w=3.0, rim_outer_r=0.9, rim_inner_r=0.4,
     top_r=2.0,          # deck edge round-over
     tuck_in=2.0,        # soft under-curve: how far the skin pulls in at the bottom
     tuck_r=5.0,         # its upper radius; below that a 45 deg chamfer (prints upright)
@@ -340,7 +342,18 @@ def build(side="left"):
         d = Point(mx, -my).distance(Point(x, -y))
         assert not (idd / 2 - P["csk_d"] / 2 - 0.5 < d < od / 2 + P["csk_d"] / 2 + 0.5), f"screw {x},{y} on ring"
 
-    shell = loft(skin, tuck(16)[:-1] + round_over(Z_DECK - P["top_r"], Z_DECK, P["top_r"], 12))
+    # A single open well keeps the stagger and thumb fan free of dividers.
+    rim = Z_DECK + P["rim_h"]
+    edge = P["rim_outer_r"] if P["rim_h"] else P["top_r"]
+    shell = loft(skin, tuck(16)[:-1] + round_over(rim - edge, rim, edge, 12))
+    if P["rim_h"]:
+        w, lip = P["rim_w"], P["rim_inner_r"]
+        assert w - edge - lip >= P["wall"] and w < P["corner_r"]
+        assert max(edge, lip) < P["rim_h"] and rim < 9.4
+        # Flare the well at the lip. Both radii remove material as Z rises.
+        profile = [(Z_DECK, w)] + [
+            (z, w - d) for z, d in round_over(rim - lip, rim, lip, 8)]
+        shell -= loft(skin, profile + [(rim + 1, w - lip)])
     shell += loft(hp, [(0.0, 0.0)] + round_over(top - P["hump_top_r"], top, P["hump_top_r"], 12))
 
     kh = P["key_hole"]
@@ -369,6 +382,11 @@ def build(side="left"):
     shell += union([cyl(*xy(x, y), 0, P["plate_z"] + 0.01, P["boss_d"]) for x, y in P["screws"]]) - holes
     shell -= union([cyl(*xy(x, y), -0.1, pilot_z, P["pilot_d"]) for x, y in P["screws"]])
     check_fit(shell, side)
+    # Check the finished mesh over the full 3 mm stroke, including rotated thumbs.
+    assert 6.8 - 3.0 > Z_DECK, "bottomed cap hits deck"
+    sweep = union([slab(off(cap_rect(*k), 0.75), 6.8 - 3.0, 9.4) for k in keys()])
+    assert (shell ^ sweep).volume() < 1e-5, f"{side}: cap clearance below 0.75 mm"
+
 
     # floor
     floor = slab(off(inner, -P["floor_tol"]), Z_BOT, Z_FLOOR)
