@@ -49,14 +49,17 @@ P = dict(
     battery_gap=0.3,
     floor_t=1.2,
     floor_tol=0.2,
-    # controller column: nice!nano on stock headers + black spacer. The Pro Micro footprint has
+    # controller column: nice!nano direct-soldered over Kapton. The Pro Micro footprint has
     # two sets of holes 1.27 mm apart; both nanos are in the outer set, flush with the PCB edge
     nano=(185.80, 85.74), nano_size=(18.0, 33.0, 1.6),
-    nano_z=2.5,         # board underside above PCB
+    nano_z=0.3,         # estimated Kapton + solder gap under board
+    nano_parts=1.2,     # tallest component above nano (estimate)
     hump_x=(174.5, 194.75), hump_y=(60.0, 121.8),
-    hump_top=dict(left=12.4, right=11.2),  # left: OLED; right: low enough for the TrackPoint cap to stand proud
+    roof_gap=dict(left=0.8, right=0.6),  # module to roof underside
     hump_wall=1.6, hump_r=5.0, hump_top_r=2.5,
-    oled=(185.1, 87.6, 12.0, 38.0), oled_z=8.4,  # cx, cy, w, h; module underside above PCB (estimated)
+    oled=(185.1, 87.6, 12.0, 38.0), oled_z=3.6,  # cx, cy, w, h; module underside above PCB (estimated)
+    oled_t=1.6,         # module thickness including glass
+    oled_gap=0.5,       # clearance over nano components
     oled_win=(185.1, 87.85, 12.4, 32.8),  # cx, cy, w, h: the module less its header, as in the Fusion case
     trrs=(182.7, 194.7, 111.9, 119.7, 5.0),  # x0, x1, ky0, ky1, h: MJ-4PP-9, both sides' footprints
     reset=(192.9, 107.0), reset_hole=3.2,
@@ -251,6 +254,11 @@ def tp_z():
     return P["nano_z"] + P["nano_size"][2] + P["tp_gap"] + P["tp_adapter_t"]
 
 
+def hump_top(side):
+    module = P["oled_z"] + P["oled_t"] if side == "left" else tp_z() + P["tp_sensor"][2]
+    return module + P["roof_gap"][side] + P["hump_wall"]
+
+
 def feet(side="left"):
     return [xy(x, y) for x, y in P["feet"][side]]
 
@@ -277,7 +285,7 @@ def hump_parts(side="left"):
            (rect(*xy(*P["reset"]), rw, rl), 0.0, rh)]
     if side == "left":
         ox, oy, ow, oh = P["oled"]
-        out.append((rect(ox, -oy, ow, oh), P["oled_z"], P["oled_z"] + 1.6))
+        out.append((rect(ox, -oy, ow, oh), P["oled_z"], P["oled_z"] + P["oled_t"]))
     else:  # TrackPoint: driver + adapter between the nano and the sensor (the stick goes up the hole)
         sw, sl, st = P["tp_sensor"]; z = tp_z()
         out += [(rect(nx, -ny, nw, nl), P["nano_z"] + nt, z),
@@ -304,7 +312,7 @@ def check_fit(shell, side):
 def build(side="left"):
     pcb, inner, outer, skin, hp = outlines(side)
     hc = off(hp, -P["hump_wall"]).intersection(inner)
-    top = P["hump_top"][side]
+    top = hump_top(side)
     roof = top - P["hump_wall"]  # underside
     tip = Z_BOT + P["head_sink"] + P["screw_len"]
     rxy = xy(*P["reset"])
@@ -313,6 +321,7 @@ def build(side="left"):
     bat = rect(bx, -by, bl + 0.8, bw + 0.8)
     mx, my, od, idd, dep = P["magsafe"]
 
+    assert P["oled_z"] >= P["nano_z"] + P["nano_size"][2] + P["nano_parts"] + P["oled_gap"]
     # sanity checks
     pilot_z = tip + P["pilot_extra"]  # blind end
     assert 2.0 < tip and pilot_z < Z_DECK - 0.4, f"screw tip {tip:.1f}: too little thread or shows through deck"
@@ -378,15 +387,18 @@ def build(side="left"):
         cav.append(slab(rect(cx, -cy, w, h, 0.5), 0, 30))
     shell -= union(cav)
     # guide under the thin roof so the loose pin can't tilt off the switch
-    guide = cyl(*rxy, P["reset_sw"][2] + ft + 1.0, roof + 0.01, P["reset_hole"] + 2.4)
-    if side == "left":
-        ox, oy, ow, oh = P["oled"]
-        guide -= slab(rect(ox, -oy, ow + 1.2, oh + 1.2), 0, 30)
-    shell += guide - reset_hole
+    guide_z = P["reset_sw"][2] + ft + 1.0
+    if guide_z < roof:
+        guide = cyl(*rxy, guide_z, roof + 0.01, P["reset_hole"] + 2.4)
+        if side == "left":
+            ox, oy, ow, oh = P["oled"]
+            guide -= slab(rect(ox, -oy, ow + 1.2, oh + 1.2), 0, 30)
+        shell += guide - reset_hole
     # bosses under the deck clamp the PCB against the floor standoffs; the screws thread
     # into them and nothing shows on top
     shell += union([cyl(*xy(x, y), 0, P["plate_z"] + 0.01, P["boss_d"]) for x, y in P["screws"]]) - holes
     shell -= union([cyl(*xy(x, y), -0.1, pilot_z, P["pilot_d"]) for x, y in P["screws"]])
+    assert shell.status().name == "NoError" and not shell.is_empty(), shell.status()
     check_fit(shell, side)
     # Check the finished mesh over the full 3 mm stroke, including rotated thumbs.
     assert 6.8 - 3.0 > Z_DECK, "bottomed cap hits deck"
@@ -436,7 +448,7 @@ def proxies(side="left"):
 def reset_pin(side):
     """pin standing on its flange at the origin, length so its top sits just under the hump surface"""
     sd, fd, ft, sink = P["reset_pin"]
-    h = P["hump_top"][side] - sink - P["reset_sw"][2]
+    h = hump_top(side) - sink - P["reset_sw"][2]
     return cyl(0, 0, 0, ft, fd) + cyl(0, 0, 0, h, sd)
 
 
@@ -458,8 +470,8 @@ if __name__ == "__main__":
     import sys
     models = HERE / "models"; models.mkdir(exist_ok=True)
     preview = HERE / ".preview"; preview.mkdir(exist_ok=True)
-    print(f"Z: bottom {Z_BOT:.1f}  floor top {Z_FLOOR:.1f}  PCB 0  deck {Z_DECK:.1f}  hump {P['hump_top']}\n"
-          f"height: keys {Z_DECK - Z_BOT:.1f}  PCB top above desk {-Z_BOT:.1f}")
+    print(f"Z: bottom {Z_BOT:.1f}  floor top {Z_FLOOR:.1f}  PCB 0  deck {Z_DECK:.1f}  hump {hump_top('left'):.1f}/{hump_top('right'):.1f}\n"
+          f"height: keys {9.4 - Z_BOT:.1f}  PCB top above desk {-Z_BOT:.1f}")
     for side in sys.argv[1:] or ["left", "right"]:
         write_stl(reset_pin(side), models / f"{side}_reset_pin.stl")  # stand it on the flange
         shell, floor = build(side)
