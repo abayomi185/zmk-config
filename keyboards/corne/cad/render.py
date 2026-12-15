@@ -2,6 +2,7 @@
 
   /Applications/Blender.app/Contents/MacOS/Blender -b -P render.py
 """
+import json
 import math
 from pathlib import Path
 
@@ -16,6 +17,8 @@ MATS = {
     "floor": ((0.05, 0.055, 0.06), 0.5),
     "pcb": ((0.02, 0.16, 0.07), 0.45),
     "caps": ((0.42, 0.44, 0.47), 0.65),
+    "magnets": ((0.38, 0.41, 0.44), 0.24),
+    "stick": ((0.8, 0.015, 0.01), 0.55),
     "misc": ((0.08, 0.10, 0.16), 0.4),
 }
 
@@ -31,7 +34,7 @@ def reset():
         s.cycles.device = "GPU"
     except Exception:
         pass
-    s.cycles.samples = 64; s.cycles.use_denoising = True
+    s.cycles.samples = 16; s.cycles.use_denoising = True
     s.render.resolution_x, s.render.resolution_y = 1600, 1000
     s.render.film_transparent = False
     s.render.image_settings.file_format = "JPEG"; s.render.image_settings.quality = 85
@@ -49,6 +52,8 @@ def mat(name):
     b = m.node_tree.nodes["Principled BSDF"]
     col, rough = MATS[name]
     b.inputs["Base Color"].default_value = (*col, 1); b.inputs["Roughness"].default_value = rough
+    if name == "magnets":
+        b.inputs["Metallic"].default_value = 0.85
     return m
 
 
@@ -70,6 +75,9 @@ def add_half(side, dx=0.0, explode=0.0, sec=False):
     objs.append(load(f("pcb"), "pcb", explode))
     objs.append(load(f("caps"), "caps", explode * 3))
     objs.append(load(f("misc"), "misc", explode))
+    objs.append(load(f("magnets"), "magnets", explode * 2))
+    if side == "right":
+        objs.append(load(f("stick"), "stick", explode * 3))
     # centre on origin
     lo = Vector((min(o.bound_box[i][0] + o.location.x for o in objs[:1] for i in range(8)),
                  min(o.bound_box[i][1] + o.location.y for o in objs[:1] for i in range(8)), 0))
@@ -108,6 +116,38 @@ def shoot(name, az, el, dist, lens=70, target=(0, 0, 0), ortho=None):
     print("rendered", name)
 
 
+stack = json.loads((HERE / ".preview" / "stack.json").read_text())
+tx, ty = stack["tp"]
+
+
+def stacked(gap, sec=False):
+    reset()
+    _, c = add_half("right", sec=sec)
+    upper, _ = add_half("left", sec=sec)
+    for o in upper:
+        o.rotation_euler.y = math.pi
+        o.location = (-c.x, -c.y, 2 * stack["m"] + gap)
+    lights_and_floor(ground=False)
+    return c
+
+
+mx, my = stack["mag"]
+reset()
+for part in ("shell", "magnets"):
+    load(HERE / ".preview" / f"mag_{part}.stl", part)
+lights_and_floor(ground=False)
+shoot("magnet_section", 90, 0, 80, target=(mx, -my, stack["m"] - 2), ortho=16)
+
+reset(); _, c = add_half("left"); lights_and_floor()
+shoot("magnet_rim", -22, 57, 90, target=(mx - c.x + 4, -my - c.y, 8), ortho=40)
+shoot("thumb_rim", 32, 48, 90, target=(109 - c.x, -124 - c.y, 7), ortho=39)
+shoot("top_stagger", 24, 62, 90, target=(98 - c.x, -64 - c.y, 8), ortho=34)
+
+c = stacked(0, sec=True)
+shoot("stack_section", 0, 0, 180, target=(-tx - c.x, -ty - c.y, stack["m"]), ortho=45)
+stacked(32)
+shoot("stack_exploded", -32, 13, 520, target=(0, 0, stack["m"] + 16))
+
 # az: 0 = from the front (thumb side), 90 = from the right, 180 = from the back (USB side)
 for side in ("left", "right"):
     inner_az = 90 if side == "left" else -90  # controller side
@@ -117,7 +157,7 @@ for side in ("left", "right"):
     shoot(f"{side}_inner", inner_az, 12, 420)
     shoot(f"{side}_outer", -inner_az, 12, 420)
     shoot(f"{side}_front", 0, 6, 420)
-    shoot(f"{side}_top", 0, 90, 420, ortho=160)
+    shoot(f"{side}_top", 0, 90, 420, ortho=188)
     shoot(f"{side}_hump", inner_az + (-35 if side == "left" else 35), 35, 200, target=(50 if side == "left" else -50, 0, 6))
     reset(); add_half(side); lights_and_floor(ground=False)
     shoot(f"{side}_bottom", 20, -45, 420)
@@ -126,7 +166,7 @@ for side in ("left", "right"):
     # section through the OLED / TrackPoint (ky = KiCad y of its centre)
     reset(); objs, c = add_half(side, sec=True); lights_and_floor()
     hx = (1 if side == "left" else -1) * 58
-    shoot(f"{side}_section", 15 if side == "left" else -15, 10, 170, target=(hx, -(87.6 if side == "left" else 86.25) - c.y, 2))
+    shoot(f"{side}_section", 15 if side == "left" else -15, 10, 170, target=(hx, -ty - c.y, 2))
 
 reset(); add_half("left", dx=-85); add_half("right", dx=85); lights_and_floor()
-shoot("pair", 0, 38, 640)
+shoot("pair", 0, 38, 710)
