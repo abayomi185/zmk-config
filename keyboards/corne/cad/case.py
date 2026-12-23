@@ -37,22 +37,18 @@ P = dict(
     mag_fit=0.1,        # total diameter allowance, tune on a PETG coupon
     mag_skin=0.6,       # three 0.2 mm layers above all five discs
     mag_margin=0.25,    # minimum flat contact beyond the bore on every side
-    top_start=76.0,     # extend the middle column's top edge to the pinky step
-    thumb_step=(102.7, 122.7),  # start of the wider rim below row three, before well inset
-    outer_mag=(86, 61.5),  # over column two
-    thumb_mags=((106.5, 123.9), (113.3, 123.9)),  # inside the rounded rim end
-    top_end=175.5,      # drop back to the original edge before the USB opening
-    top_return_r=3.3,   # inside radius where the fill meets the USB edge
-    top_step=62.15,      # well edge above column six, before rim inset
-    inner_mag=(171, 61.2),  # beside the USB tunnel
+    outer_mag=(63.5, 61.3),  # pinky corner
+    inner_mag=(170, 61.18),  # beside the USB tunnel
+    thumb_mags=((106.5, 124.0), (113.3, 124.0)),  # inside the rounded rim end
     lower_mag=(193.5, 124.6),  # beyond TRRS, above the angled thumb
-    hump_end_r=8.0,     # thumb-side radius tangent to the angled key
-    hump_gap=1.3,       # normal clearance to the angled key
-    hump_rise=110.0,    # start lifting the roof beyond reset
-    rim_w=3.3, rim_outer_r=0.7, rim_inner_r=1.0,  # fingertip relief on the key side
-    rim_end_r=3.8,      # plan radius at the thumb opening and matching seat shoulder
-    rim_thumb_gap=10.0,  # setback at the outer end of the thumb opening
-    top_r=2.0,          # deck edge round-over
+    top_end=175.5,      # the straight top edge drops back here, before the USB opening
+    top_return_r=3.3,   # inside radius of that step
+    key_clr=1.05,       # keycaps to the rim, all the way round
+    well_r=3.0,         # corners where the rim follows the key stagger
+    rim_r=1.0,          # rim edge round-over, both sides
+    hump_r=2.5,         # deeper round-over beside column six: finger room
+    hump_end_r=8.0,     # hump corners above the angled thumb
+    top_r=3.0,          # deck edge round-over, under the thumb
     wall_stock=3.6,     # before tuck and corner rounding, which also cuts into the wall
     tuck_in=1.75,        # soft under-curve: how far the skin pulls in at the bottom
     tuck_r=5.0,         # its upper radius; below that a 45 deg chamfer (prints upright)
@@ -74,13 +70,17 @@ P = dict(
     nano=(185.80, 85.74), nano_size=(18.0, 33.0, 1.6),
     nano_z=0.3,         # estimated Kapton + solder gap under board
     nano_parts=1.2,     # tallest component above nano (estimate)
-    hump_x=(174.5, 194.75), hump_y=(60.0, 120.2),  # end the cavity just beyond TRRS
+    hump_x=174.5, hump_y=(60.0, 120.2),  # key side; USB cut start and cavity end, just beyond TRRS
     roof_gap=dict(left=0.8, right=0.6),  # module to roof underside
-    hump_wall=1.6, hump_r=5.0, hump_top_r=2.5,
-    oled=(185.1, 87.6, 12.0, 38.0), oled_z=3.6,  # cx, cy, w, h; module underside above PCB (estimated)
+    hump_wall=1.6,
+    oled=(185.1, 87.6, 12.0, 38.0), oled_z=5.6,  # cx, cy, w, h; module underside above PCB: 3.6 to 5.6 fits
     oled_t=1.6,         # module thickness including glass
     oled_gap=0.5,       # clearance over nano components
     oled_win=(185.1, 87.85, 12.4, 32.8),  # cx, cy, w, h: the module less its header, as in the Fusion case
+    win_flare=0.6,      # 45 deg flare round the window
+    # raised bezel round the OLED; it drops into a recess round the TrackPoint when the halves are
+    # stacked, so a knock in the bag loads the cases and not the stick
+    bezel=(1.9, 4.5, 0.65, 0.3), bezel_clr=0.15,  # width, corner r, height, taper
     trrs=(182.7, 194.7, 111.9, 119.7, 5.0),  # x0, x1, ky0, ky1, h: MJ-4PP-9, both sides' footprints
     reset=(192.9, 107.0), reset_hole=3.2,
     # loose printed pin in the reset hole, rests on the switch; flange keeps it in
@@ -215,10 +215,11 @@ def cube(cx, cy, cz, w, d, h, rot=0.0):
     return Manifold.cube((w, d, h), center=True).rotate((0, 0, rot)).translate((cx, cy, cz))
 
 
-def loft(base, profile, n=900, rise=None):
+def loft(base, profile, n=1600, scale=None):
     """Smooth solid through (z, inset) sections of `base`. Each section's points are
     projections of the base ring's points, so the side quads don't twist.
-    Insets must stay below the base's smallest convex corner radius."""
+    Insets must stay below the base's smallest convex corner radius. `scale(x, y)` stretches
+    the profile per point, about the top, to vary an edge radius along the outline."""
     br = orient(base, 1.0).exterior
     start = br.project(Point(br.centroid.x, br.centroid.y + 1000))
     pts = [br.interpolate((start + br.length * i / n) % br.length) for i in range(n)]
@@ -227,15 +228,10 @@ def loft(base, profile, n=900, rise=None):
         r = orient(off(base, -ins), 1.0).exterior if ins > 1e-6 else br
         rings.append([(q.x, q.y, z) for q in (r.interpolate(r.project(p)) for p in pts)])
     rings = np.array(rings)
-    if rise:
-        # Raise the hump roof and shrink its round-over to meet the rim.
-        start_y, stop_y = rise
-        top = profile[-1][0]
-        t = np.clip((-rings[0, :, 1] - start_y) / (stop_y - start_y), 0, 1)
-        blend = t * t * (3 - 2 * t)
-        shrink = blend * (1 - P["rim_outer_r"] / P["hump_top_r"])
-        rings[1:, :, :2] += (rings[0, :, :2] - rings[1:, :, :2]) * shrink[:, None]
-        rings[1:, :, 2] += blend * (M - top) + shrink * (top - rings[1:, :, 2])
+    if scale:
+        k = np.array([scale(p.x, p.y) for p in pts])[None, :]
+        rings[1:, :, :2] = rings[0, :, :2] + (rings[1:, :, :2] - rings[0, :, :2]) * k[..., None]
+        rings[1:, :, 2] = profile[-1][0] + (rings[1:, :, 2] - profile[-1][0]) * k
     verts = rings.reshape(-1, 3).astype(np.float32)
     tris = []
     for k in range(len(rings) - 1):
@@ -244,24 +240,9 @@ def loft(base, profile, n=900, rise=None):
             j = (i + 1) % n
             tris += [(a + i, a + j, b + j), (a + i, b + j, b + i)]
     for k, flip in ((0, True), (len(rings) - 1, False)):
-        ring = rings[k, :, :2]
-        faces = [range(n)]
-        if rise and not flip:
-            # The ring starts at the USB end and runs counterclockwise. Match
-            # points across the slope so no triangle bridges the curved roof.
-            mask = ring[:, 0] < base.centroid.x
-            left, right = np.flatnonzero(mask), np.flatnonzero(~mask)
-            step = br.length / n
-            cuts = [(0, n - 1)]
-            for y in np.linspace(start_y - step, stop_y + step, 48):
-                cuts.append(tuple(side[np.argmin(abs(ring[side, 1] + y))] for side in (left, right)))
-            faces = [list(range(a, c + 1)) + list(range(d, b + 1))
-                     for (a, b), (c, d) in zip(cuts, cuts[1:])]
-            faces.append(range(cuts[-1][0], cuts[-1][1] + 1))
-        for face in faces:
-            for t in triangulate([ring[face]]):
-                t = [int(face[i]) + k * n for i in t]
-                tris.append((t[0], t[2], t[1]) if flip else tuple(t))
+        for t in triangulate([rings[k, :, :2]]):
+            t = [int(i) + k * n for i in t]
+            tris.append((t[0], t[2], t[1]) if flip else tuple(t))
     m = Manifold(Mesh(vert_properties=verts, tri_verts=np.array(tris, dtype=np.uint32)))
     assert m.status().name == "NoError", m.status()
     return m
@@ -301,43 +282,52 @@ def tp_z():
     return P["nano_z"] + P["nano_size"][2] + P["tp_gap"] + P["tp_adapter_t"]
 
 
-def hump_top(side):
+def roof_z(side):
+    """underside of the hump roof; its top is flush with the rim at M"""
     module = P["oled_z"] + P["oled_t"] if side == "left" else tp_z() + P["tp_sensor"][2]
-    return module + P["roof_gap"][side] + P["hump_wall"]
+    return module + P["roof_gap"][side]
 
 
 def feet(side="left"):
     return [xy(x, y) for x, y in P["feet"][side]]
 
 
-def outlines(side="left"):
+def outlines():
+    """PCB, cavity, skin, hump, and everything that rises to the mating plane (rim + hump)"""
     pcb = pcb_outline()
     # cavity runs straight down so the PCB with soldered switches slides in from below
     tops = unary_union([key_rect(x, y, r, P["switch_top"]) for x, y, r in keys()])
     inner = off(off(off(pcb.union(tops), P["clr"]), 3.0), -3.0)  # close: fill the small steps
     outer = round2d(off(inner, P["wall_stock"]), P["corner_r"])
-    # Carry the high edge across the stagger without moving the key-side wall.
-    high = outer.bounds[3]
-    fill = box(P["top_start"], high - P["corner_r"] * 2, P["top_end"], high)
-    # Limit the return radius so the fill ends before the plug path.
+    # one straight top edge from the pinky corner to the USB opening
+    x0, y0, x1, y1 = outer.bounds
     r = P["top_return_r"]
-    closed = off(off(outer.union(fill), r), -r)
-    skin = off(off(closed, -P["corner_r"]), P["corner_r"])
-    x0, x1 = P["hump_x"]; y0 = P["hump_y"][0]; hr = P["hump_r"]
-    # A common tangent to the thumb and the two rounded shoulders.
+    skin = off(off(outer.union(box(x0, y1 - 20, P["top_end"], y1)), r), -r)
+    skin = off(off(skin, -P["corner_r"]), P["corner_r"])
+    # the cavity's small steps leave shallow nicks in the straight runs round the main keys
+    skin = skin.union(off(off(skin, 20), -20).intersection(box(x0, y0, P["thumb_mags"][0][0] - 10, y1)))
+
+    # the hump ends parallel to the angled thumb key
+    hx, r, g = P["hump_x"], P["hump_end_r"], P["key_clr"]
     x, y, angle = keys()[-1]
     slope = math.tan(math.radians(angle - 90))
+    end = [(u, y + (P["cap"][0] / 2 + g) * math.hypot(1, slope) + slope * (u - x)) for u in (x1, hx)]
+    hump = off(off(Polygon([(hx, 0), (x1, 0), *end]), -r), r).intersection(skin)
 
-    def edge_y(u):
-        return y + (P["cap"][0] / 2 + P["hump_gap"]) * math.hypot(1, slope) + slope * (u - x)
-
-    xmax = skin.bounds[2]
-    end = Polygon([(x0, -y0), (xmax, -y0), (xmax, edge_y(xmax)), (x0, edge_y(x0))])
-    r = P["hump_end_r"]
-    lower = off(off(end, -r), r)
-    upper = off(box(x0 + hr, -P["reset"][1] + hr, x1 + 30, -y0 - hr), hr)
-    hump = upper.union(lower).intersection(skin)
-    return pcb, inner, outer, skin, round2d(hump, 3.0)
+    # the well is the main keys' caps plus an even gap, open to the edge at the thumbs
+    r = P["well_r"]
+    caps = unary_union([cap_rect(*k) for k in keys()[:-3]])
+    caps = caps.buffer(1.3, join_style="mitre").buffer(-1.3, join_style="mitre")  # close the gaps between caps
+    well = off(off(caps, g + r), -r)
+    (mx, my), wall = P["thumb_mags"][1], P["magnet"][0] / 2 + P["mag_fit"] / 2 + P["wall"] + 0.12  # + rim round-over
+    seat = skin.difference(well).intersection(box(mx - 0.5, y0, mx, -my + wall + 1)).bounds
+    seat = box(mx - 12, seat[1], mx + wall, seat[3])  # rim end, rounded about the last disc
+    seat = off(off(seat, -wall), wall)
+    raised = skin.difference(well).difference(box(mx - 6, y0, x1, -P["hump_y"][1] + 10))
+    raised = raised.union(seat.intersection(skin)).union(hump)
+    raised = off(off(raised, 0.8), -0.8)
+    raised = off(off(raised, -1.3), 1.3)
+    return pcb, inner, skin, hump, raised
 
 
 def hump_parts(side="left"):
@@ -385,12 +375,22 @@ def magnets(fit=0.0):
         yield pos, Point(xy(*pos)).buffer((P["magnet"][0] + fit) / 2)
 
 
+def bezel(grow=0.0):
+    """raised OLED bezel standing on M, as a tapered solid; grown and flipped, its recess"""
+    cx, cy, w, h = P["oled_win"]
+    bw, r, bh, taper = P["bezel"]
+    o = off(rect(cx, -cy, w + 2 * bw, h + 2 * bw, r), grow)
+    if grow:  # recess: same taper, opening upwards
+        z = M - bh - grow
+        return (slab(off(o, -taper), z, z + 0.01) + slab(o, M, M + 0.01)).hull()
+    return (slab(o, M - 0.5, M) + slab(off(o, -taper), M + bh - 0.01, M + bh)).hull()
+
+
 def build(side="left"):
-    pcb, inner, outer, skin, hp = outlines(side)
+    pcb, inner, skin, hp, raised = outlines()
     hc = off(hp, -P["hump_wall"]).intersection(inner)
     hc = hc.intersection(box(inner.bounds[0], -P["hump_y"][1], *inner.bounds[2:]))
-    top = hump_top(side)
-    roof = top - P["hump_wall"]  # underside
+    roof = roof_z(side)
     tip = Z_BOT + P["head_sink"] + P["screw_len"]
     rxy = xy(*P["reset"])
     sd, fd, ft, sink = P["reset_pin"]
@@ -409,13 +409,13 @@ def build(side="left"):
     for p, z0, z1 in hump_parts(side):
         assert z1 < roof - 0.3 and hc.contains(off(p, 0.3)), f"{side}: part at {p.centroid.coords[0]} outside hump"
     assert min(cap_rect(*k).distance(hp) for k in keys()) > 0.5, "keycap rubs the hump"
-    assert top <= M and M >= P["key_top"] + 0.4
+    assert M - roof >= P["hump_wall"], "module too tall for a flush roof"
     if side == "right":
         tp = Point(xy(*P["tp_at"])); hole_d = P["tp_cap"][0] + P["tp_hole_clr"]
-        assert tp.buffer(hole_d / 2 + 0.5).within(off(hp, -P["hump_top_r"])), "stick hole runs into the roof edge"
+        assert M - P["bezel"][2] - P["bezel_clr"] - roof >= P["hump_wall"] - 1e-6, "roof too thin under the recess"
         assert tp.distance(Point(rxy)) > (hole_d + P["reset_hole"]) / 2 + 2.0, "stick hole too near the reset hole"
         cap_top = tp_z() + P["tp_sensor"][2] + P["tp_cap"][1]
-        assert cap_top >= top + 2.0, "cap barely stands proud of the roof"
+        assert cap_top >= M - P["bezel"][2] + 2.0, "cap barely stands proud of its recess"
         assert cap_top + P["oled_z"] + P["oled_t"] <= 2 * M - P["glass_gap"]
         assert window().contains(tp.buffer(hole_d / 2)), "cap tilt envelope outside window"
     fd_, fdep, fclr = P["foot"]
@@ -433,52 +433,32 @@ def build(side="left"):
         d = Point(mx, -my).distance(Point(x, -y))
         assert not (idd / 2 - P["csk_d"] / 2 - 0.5 < d < od / 2 + P["csk_d"] / 2 + 0.5), f"screw {x},{y} on ring"
 
-    # A single open well keeps the stagger and thumb fan free of dividers.
-    rim = M
-    shell = loft(skin, tuck(16)[:-1] + round_over(Z_DECK - P["top_r"], Z_DECK, P["top_r"], 12))
-    w, lip, edge = P["rim_w"], P["rim_inner_r"], P["rim_outer_r"]
-    assert w < P["corner_r"] and w - edge - lip >= P["wall"] - 1e-9, "narrow mating land"
-    x0 = P["hump_x"][0]
-    sx, sy = P["thumb_step"]
-    seat = box(sx, outer.bounds[1], keys()[-3][0], -sy)
-    well = outer.difference(seat).difference(box(keys()[5][0], -P["top_step"], x0, skin.bounds[3]))
-    r = P["corner_r"]
-    well = off(off(well, r), -r)
-    # Recut just the pinky-side shoulder. The well inset adds w - lip
-    # to this corner at the mating plane, matching the thumb-side end radius.
-    shoulder = P["rim_end_r"] - (w - lip)
-    assert shoulder > 0
-    step = box(sx, outer.bounds[1], sx + 2 * r, -sy)
-    well = well.difference(off(off(step, -shoulder), shoulder))
-    well = off(off(well, -r), r)
-    xmax = skin.bounds[2]
-    iy = P["lower_mag"][1] - P["magnet"][0] / 2
-    thumbs = off(unary_union([cap_rect(*k) for k in keys()[-3:]]).convex_hull, P["rim_thumb_gap"])
-    thumbs = thumbs.intersection(box(sx, outer.bounds[1], x0, skin.bounds[3]))
-    thumbs = thumbs.union(box(x0, outer.bounds[1], xmax, -iy))
-    # Bury the band inside the well except at the tip, where both corners need rounding.
-    end = P["rim_end_r"]
-    tip_region = box(sx + end, outer.bounds[1], keys()[-3][0], -sy + 4 * end)
-    core = off(well, -2 * end - lip).union(off(well, -w).intersection(tip_region))
-    band = round2d(skin.difference(core).difference(thumbs), end)
-    for b in getattr(band, "geoms", [band]):
-        shell += loft(b, [(Z_DECK - P["top_r"] - 0.5, 0.0)] + round_over(rim - edge, rim, edge, 12))
-    assert max(edge, lip) < rim - Z_DECK
-    # Flare the well at the lip. Both radii remove material as Z rises.
-    profile = [(Z_DECK, w)] + [
-        (z, w - d) for z, d in round_over(rim - lip, rim, lip, 16)]
-    shell -= loft(well, profile + [(rim + 1, w - lip)])
-    # The roof rises smoothly to the flat magnet land after the reset pin.
-    start = P["hump_rise"]
-    stop = iy - end  # flat before the rim starts to turn away from the wall
-    radius = P["hump_top_r"]
-    shell += loft(hp, [(0, 0)] + round_over(top - radius, top, radius, 12), rise=(start, stop))
+    r = P["rim_r"]
+    shell = loft(skin, tuck(16)[:-1] + round_over(Z_DECK - P["top_r"], Z_DECK, P["top_r"], 16))
+    # The rim's outer wall is the same skin carried up to M; its plan runs past the skin, so no two
+    # surfaces nearly coincide and leave slivers.
+    wall = loft(skin, tuck(16)[:-1] + round_over(M - r, M, r, 16))
+    past = off(skin, 3).difference(skin.buffer(-0.5)).intersection(
+        box(-1e3, -1e3, P["thumb_mags"][1][0], 1e3).union(box(P["hump_x"], -P["trrs"][3], 1e3, 1e3)
+        ).union(box(-1e3, -P["hump_y"][0] - 10, 1e3, 1e3)))
+    raised = raised.union(past)
+
+    # Rim and hump rise as one piece; the edge round-over deepens beside column six.
+    ends = -65.5, max(v for u, v in hp.exterior.coords if u < P["hump_x"] + 0.01 and v < -100)
+
+    def edge(x, y):
+        t = min((ends[0] - y) / 6, (y - ends[1] + 6) / 6, (P["hump_x"] + 3 - x) / 2.5, 1)
+        t = max(t, 0) if x > P["hump_x"] - 0.05 else 0
+        return 1 + (P["hump_r"] / P["rim_r"] - 1) * t * t * (3 - 2 * t)
+
+    shell += wall ^ loft(raised, [(Z_DECK - P["top_r"] - 0.5, 0.0)] + round_over(M - r, M, r, 16), n=2400, scale=edge)
 
     kh = P["key_hole"]
     holes = union([cube(x, y, 5, kh, kh, 20, r) for x, y, r in keys()])
     cav = [slab(inner, Z_BOT - 0.01, P["plate_z"]), holes, slab(hc, 0.0, roof)]
     if side == "right":
-        cav.append(cyl(*xy(*P["tp_at"]), roof - 0.01, 30, P["tp_cap"][0] + P["tp_hole_clr"]))
+        cav.append(cyl(*xy(*P["tp_at"]), roof - 0.01, 30, hole_d))
+        cav.append(bezel(P["bezel_clr"]))
     uw, uh = P["usb"]
     assert P["top_end"] + P["top_return_r"] <= P["nano"][0] - uw / 2, "top fill lengthens USB tunnel"
     usb = Manifold.extrude(cs(rect(0, 0, uw, uh, 2.0)), 12).rotate((90, 0, 0))
@@ -487,11 +467,10 @@ def build(side="left"):
     reset_hole = cyl(*rxy, 0, 30, P["reset_hole"])
     cav.append(reset_hole)
     if side == "left":
-        # Extend only the bezel to M so the cap nests inside the opening.
-        bezel = off(window(), P["wall"])
-        assert bezel.distance(Point(rxy)) > P["reset_hole"] / 2
-        shell += slab(bezel, roof, M)
-        cav.append(slab(window(), 0, 30))
+        f, z = P["win_flare"], M + P["bezel"][2]
+        flare = slab(window(), z - f, z - f + 0.01) + slab(off(window(), f + 0.01), z, z + 0.01)
+        cav += [slab(window(), 0, 30), flare.hull()]
+        shell += bezel()
     shell -= union(cav)
     # guide under the thin roof so the loose pin can't tilt off the switch
     guide_z = P["reset_sw"][2] + ft + 1.0
@@ -582,8 +561,11 @@ def proxies(side="left"):
         cap = cyl(*xy(*P["tp_at"]), st + 1.0, st + P["tp_cap"][1], P["tp_cap"][0])
     fd_, fdep, _ = P["foot"]
     misc += [cyl(*f, Z_BOT + fdep - 2.8, Z_BOT + fdep, fd_) for f in feet(side)]
-    misc.append(reset_pin(side).translate((*xy(*P["reset"]), P["reset_sw"][2])))
+    misc.append(reset_pin().translate((*xy(*P["reset"]), P["reset_sw"][2])))
     out = dict(pcb=pcb, caps=caps, misc=union(misc))
+    if side == "left":
+        top = P["oled_z"] + P["oled_t"]
+        out["glass"] = slab(off(window(), -0.4), top, top + 0.05)
     face = M - P["mag_skin"]
     out["magnets"] = union([slab(shape, face - P["magnet"][1], face) for _, shape in magnets()])
     if side == "right":
@@ -591,11 +573,23 @@ def proxies(side="left"):
     return {k: v.mirror((1, 0, 0)) for k, v in out.items()} if side == "right" else out
 
 
-def reset_pin(side):
+def check_stack(halves):
+    """face to face the halves only touch, and the bezel stops them sliding or twisting"""
+    (left, lp), (right, rp) = halves["left"], halves["right"]
+    lower = union([right, rp["caps"], rp["stick"]]).mirror((1, 0, 0))  # back to left-half coords
+    upper = union([left, lp["caps"], lp["misc"]]).mirror((0, 0, 1)).translate((0, 0, 2 * M))
+    assert (upper ^ lower).volume() < 0.05, "stacked halves collide"
+    for dx, dy, rot in ((0.4, 0, 0), (-0.4, 0, 0), (0, 0.4, 0), (0, -0.4, 0), (0, 0, 2), (0, 0, -2)):
+        cx, cy = xy(*P["oled_win"][:2])
+        moved = upper.translate((-cx, -cy, 0)).rotate((0, 0, rot)).translate((cx + dx, cy + dy, 0))
+        assert (moved ^ lower).volume() > 0.1, f"stack free to move by {dx, dy, rot}"
+        assert (moved ^ rp["stick"].mirror((1, 0, 0))).volume() < 1e-6, "slide loads the TrackPoint"
+
+
+def reset_pin():
     """pin standing on its flange at the origin, length so its top sits just under the hump surface"""
     sd, fd, ft, sink = P["reset_pin"]
-    h = hump_top(side) - sink - P["reset_sw"][2]
-    return cyl(0, 0, 0, ft, fd) + cyl(0, 0, 0, h, sd)
+    return cyl(0, 0, 0, ft, fd) + cyl(0, 0, 0, M - sink - P["reset_sw"][2], sd)
 
 
 def write_stl(m: Manifold, path: Path):
@@ -618,15 +612,18 @@ if __name__ == "__main__":
     import sys
     models = HERE / "models"; models.mkdir(exist_ok=True)
     preview = HERE / ".preview"; preview.mkdir(exist_ok=True)
-    print(f"Z: bottom {Z_BOT:.1f}  floor top {Z_FLOOR:.1f}  PCB 0  deck {Z_DECK:.1f}  hump {hump_top('left'):.1f}/{hump_top('right'):.1f}\n"
+    print(f"Z: bottom {Z_BOT:.1f}  floor top {Z_FLOOR:.1f}  PCB 0  deck {Z_DECK:.1f}  rim and hump {M:.1f}\n"
           f"height: keys {P['key_top'] - Z_BOT:.1f}  PCB top above desk {-Z_BOT:.1f}")
     (preview / "stack.json").write_text(json.dumps(dict(m=M, tp=P["tp_at"], mag=P["outer_mag"])))
+    write_stl(reset_pin(), models / "reset_pin.stl")  # stand it on the flange
+    halves = {}
     for side in sys.argv[1:] or ["left", "right"]:
-        write_stl(reset_pin(side), models / f"{side}_reset_pin.stl")  # stand it on the flange
         shell, floor = build(side)
         write_stl(shell, models / f"{side}_shell.stl")
         write_stl(floor, models / f"{side}_floor.stl")
-        parts = dict(shell=shell, floor=floor, **proxies(side))
+        extra = proxies(side)
+        halves[side] = shell, extra
+        parts = dict(shell=shell, floor=floor, **extra)
         if side == "left":
             for name in ("shell", "magnets"):
                 # Isolate a thin slice so the far wall cannot obscure the fillet.
@@ -639,3 +636,5 @@ if __name__ == "__main__":
                 write_stl(part, preview / f"{side}_{name}.stl")
             write_stl(part.trim_by_plane((0, 1, 0), cut), preview / f"{side}_sec_{name}.stl")
         print(side, "shell genus", shell.genus(), "tris", shell.num_tri(), "floor tris", floor.num_tri())
+    if len(halves) == 2:
+        check_stack(halves)
